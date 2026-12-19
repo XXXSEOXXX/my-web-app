@@ -3,7 +3,7 @@ import { createHtmlPlugin } from 'vite-plugin-html';
 
 // https://vitejs.dev/config/
 export default defineConfig(({ command, mode }) => {
-  debugger;
+  let a = 1;
   return {
     // plugins: getPlugins(command, mode),
     resolve: {
@@ -18,6 +18,11 @@ export default defineConfig(({ command, mode }) => {
     build: {
       outDir: 'dist',
       assetsDir: 'assets',
+      sourcemap: true,
+    },
+    // 开发模式下启用 source map
+    css: {
+      devSourcemap: true
     }
   }
 });

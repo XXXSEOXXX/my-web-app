@@ -8,7 +8,13 @@
     <script src="https://pixijs.download/v7.4.2/pixi.min.js"></script>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="drawing-toolbar">
+        <button id="start-drawing" type="button" disabled>开始绘图</button>
+        <button id="clear-drawing" type="button" disabled>清空</button>
+        <span id="drawing-status" role="status">正在加载画布…</span>
+      </div>
+    </div>
     <!-- <script type="module" src="/src/main.ts" defer></script> -->
     <script type="module" src="/src/main2.ts" defer></script>
   </body>

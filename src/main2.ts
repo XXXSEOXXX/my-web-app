@@ -2,11 +2,13 @@ import './style.css'
 import * as PIXI from 'pixi.js';
 import viteLogo from '/vite.svg';
 import kiwi from '/kiwi.png';
+import type { DragState, EditTarget, Point } from './types';
 
 // Create the application helper and add its render target to the page
 let app = new PIXI.Application();
 await app.init({ background: '#1099bb', resizeTo: window });
 document.body.appendChild(app.canvas);
+const board = app.stage.addChild(new PIXI.Container());
 
 let promise = new Promise((resolve) => {
   let img = new Image();
@@ -29,7 +31,7 @@ const texture = PIXI.Assets.get('vite');
 
 // Create the sprite and add it to the stage
 let sprite = PIXI.Sprite.from(texture);
-app.stage.addChild(sprite);
+board.addChild(sprite);
 sprite.pivot.x = sprite.width / 2;
 sprite.pivot.y = sprite.height / 2;
 sprite.y = 100;
@@ -53,23 +55,19 @@ const completedPolygons = new PIXI.Graphics();
 const editHighlight = new PIXI.Graphics();
 const preview = new PIXI.Graphics();
 const draft = new PIXI.Graphics();
-app.stage.addChild(completedPolygons, editHighlight, preview, draft);
+board.addChild(completedPolygons, editHighlight, preview, draft);
 app.canvas.classList.add('drawing-canvas');
 
-type Point = { x: number; y: number };
-type EditTarget = [Point] | [Point, Point];
 const snapRadius = 10;
 const vertexHitRadius = 9;
 const edgeHitRadius = 7;
+const minZoom = 0.25;
+const maxZoom = 4;
 const polygons: Point[][] = [];
 let vertices: Point[] | null = null;
 let selectedTarget: EditTarget | null = null;
 let hoveredTarget: EditTarget | null = null;
-let drag: {
-  pointerId: number;
-  origin: Point;
-  points: { point: Point; initial: Point }[];
-} | null = null;
+let drag: DragState | null = null;
 
 function drawEdges(graphics: PIXI.Graphics, points: Point[], closed: boolean) {
   graphics.moveTo(points[0].x, points[0].y);
@@ -143,7 +141,7 @@ clearDrawing.addEventListener('click', () => {
   exitDrawingMode('画板已清空，点击「开始绘图」重新绘制');
 });
 
-function getCanvasPoint(event: MouseEvent): Point | null {
+function getScreenPoint(event: MouseEvent): Point | null {
   const bounds = app.canvas.getBoundingClientRect();
   if (bounds.width === 0 || bounds.height === 0) return null;
   return {
@@ -151,6 +149,40 @@ function getCanvasPoint(event: MouseEvent): Point | null {
     y: (event.clientY - bounds.top) * app.screen.height / bounds.height,
   };
 }
+
+function toBoardPoint(point: Point): Point {
+  return {
+    x: (point.x - board.x) / board.scale.x,
+    y: (point.y - board.y) / board.scale.y,
+  };
+}
+
+function getCanvasPoint(event: MouseEvent): Point | null {
+  const point = getScreenPoint(event);
+  return point && toBoardPoint(point);
+}
+
+app.canvas.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  if (drag || event.deltaY === 0) return;
+
+  const screenPoint = getScreenPoint(event);
+  if (!screenPoint) return;
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? app.screen.height : 1;
+  const scale = Math.min(maxZoom, Math.max(minZoom, board.scale.x * Math.exp(-event.deltaY * unit * 0.002)));
+  if (scale === board.scale.x) return;
+
+  const anchor = toBoardPoint(screenPoint);
+  board.scale.set(scale);
+  board.position.set(screenPoint.x - anchor.x * scale, screenPoint.y - anchor.y * scale);
+
+  if (vertices !== null) {
+    redrawDraftGeometry(vertices);
+    redrawPreview(anchor);
+  } else {
+    updateEditHover(anchor);
+  }
+}, { passive: false });
 
 function distanceToSegment(point: Point, start: Point, end: Point): number {
   const dx = end.x - start.x;
@@ -163,6 +195,8 @@ function distanceToSegment(point: Point, start: Point, end: Point): number {
 }
 
 function hitTest(point: Point): EditTarget | null {
+  const vertexTolerance = vertexHitRadius / board.scale.x;
+  const edgeTolerance = edgeHitRadius / board.scale.x;
   let vertex: Point | null = null;
   let edge: [Point, Point] | null = null;
   let vertexDistance = Infinity;
@@ -171,13 +205,13 @@ function hitTest(point: Point): EditTarget | null {
     const polygon = polygons[polygonIndex];
     for (const [index, start] of polygon.entries()) {
       const distance = Math.hypot(point.x - start.x, point.y - start.y);
-      if (distance <= vertexHitRadius && distance < vertexDistance) {
+      if (distance <= vertexTolerance && distance < vertexDistance) {
         vertex = start;
         vertexDistance = distance;
       }
       const end = polygon[(index + 1) % polygon.length];
       const distanceToEdge = distanceToSegment(point, start, end);
-      if (distanceToEdge <= edgeHitRadius && distanceToEdge < edgeDistance) {
+      if (distanceToEdge <= edgeTolerance && distanceToEdge < edgeDistance) {
         edge = [start, end];
         edgeDistance = distanceToEdge;
       }
@@ -208,6 +242,15 @@ app.canvas.addEventListener('pointerdown', (event) => {
   app.canvas.classList.add('is-dragging');
 });
 
+function updateEditHover(cursor: Point | null) {
+  const target = cursor && hitTest(cursor);
+  app.canvas.classList.toggle('can-drag', target !== null);
+  if (target?.[0] !== hoveredTarget?.[0] || target?.[1] !== hoveredTarget?.[1]) {
+    hoveredTarget = target;
+    redrawEditHighlight();
+  }
+}
+
 app.canvas.addEventListener('pointermove', (event) => {
   if (vertices !== null) return;
   const cursor = getCanvasPoint(event);
@@ -220,12 +263,7 @@ app.canvas.addEventListener('pointermove', (event) => {
     redrawPolygons();
     redrawEditHighlight();
   } else {
-    const target = cursor && hitTest(cursor);
-    app.canvas.classList.toggle('can-drag', target !== null);
-    if (target?.[0] !== hoveredTarget?.[0] || target?.[1] !== hoveredTarget?.[1]) {
-      hoveredTarget = target;
-      redrawEditHighlight();
-    }
+    updateEditHover(cursor);
   }
 });
 
@@ -246,7 +284,7 @@ app.canvas.addEventListener('pointerleave', () => {
 
 function getSnappedStart(point: Point): Point | undefined {
   const start = vertices?.[0];
-  if (start && Math.hypot(point.x - start.x, point.y - start.y) <= snapRadius) {
+  if (start && Math.hypot(point.x - start.x, point.y - start.y) <= snapRadius / board.scale.x) {
     return start;
   }
 }
@@ -262,8 +300,8 @@ function redrawPreview(point: Point | null) {
   const length = Math.hypot(dx, dy);
   if (length === 0) return;
 
-  const dashLength = 8;
-  const gapLength = 6;
+  const dashLength = 8 / board.scale.x;
+  const gapLength = 6 / board.scale.x;
   for (let start = 0; start < length; start += dashLength + gapLength) {
     const end = Math.min(start + dashLength, length);
     preview.moveTo(last.x + dx * start / length, last.y + dy * start / length);
@@ -272,7 +310,7 @@ function redrawPreview(point: Point | null) {
   preview.stroke({ color: snappedStart ? 0xffdd60 : 0xffffff, width: 2 });
 }
 
-function redrawDraft(points: Point[]) {
+function redrawDraftGeometry(points: Point[]) {
   draft.clear();
   if (points.length > 1) drawEdges(draft, points, false);
   for (const [index, vertex] of points.entries()) {
@@ -280,9 +318,13 @@ function redrawDraft(points: Point[]) {
       .fill(index === 0 ? 0xffdd60 : 0xffffff);
   }
   if (points.length >= 3) {
-    draft.circle(points[0].x, points[0].y, snapRadius)
-      .stroke({ color: 0xffdd60, width: 2 });
+    draft.circle(points[0].x, points[0].y, snapRadius / board.scale.x)
+      .stroke({ color: 0xffdd60, width: 2 / board.scale.x });
   }
+}
+
+function redrawDraft(points: Point[]) {
+  redrawDraftGeometry(points);
   drawingStatus.textContent = points.length === 0
     ? '在画布上单击鼠标左键，添加第一个点'
     : points.length >= 3
